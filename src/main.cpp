@@ -66,7 +66,7 @@
 #define PC_HELPER_PORT 8766
 #endif
 
-static const char *FW_VERSION = "1.4.0";
+static const char *FW_VERSION = "1.4.1";
 
 // ---------------------------------------------------------------------
 //  Nastavení (běžně není třeba měnit)
@@ -251,6 +251,44 @@ void watchdogStart() {
 // "Nakrmí" watchdog = dá mu vědět, že program žije.
 void watchdogFeed() {
   esp_task_wdt_reset();
+}
+
+// ---------------------------------------------------------------------
+//  Důvod restartu
+// ---------------------------------------------------------------------
+
+String lastRestartText;      // pro /status: proč se spínač naposledy restartoval
+bool autoRestart = false;    // restart sám od sebe (zotavení), ne zapnutí/nahrání firmwaru
+
+// Restart kvůli zotavení (výpadek Telegramu nebo Wi-Fi). Důvod se uloží,
+// aby po startu nepřišlo zbytečné oznámení „WoL spínač online“.
+void restartToRecover(const char *reason) {
+  prefs.putString("rst", reason);
+  delay(500);
+  ESP.restart();
+}
+
+// Zjistí, proč spínač naběhl. Zotavovací restarty (vlastní i watchdog, pád,
+// podpětí) se jen zapamatují pro /status, uživatele jimi neotravujeme.
+void readRestartReason() {
+  String own = prefs.getString("rst", "");
+  if (own.length()) prefs.remove("rst");
+
+  esp_reset_reason_t r = esp_reset_reason();
+  if (own == "telegram") lastRestartText = "Telegram neodpovídal 30 min";
+  else if (own == "wifi") lastRestartText = "výpadek Wi-Fi";
+  else if (r == ESP_RST_TASK_WDT || r == ESP_RST_INT_WDT || r == ESP_RST_WDT) lastRestartText = "zaseknutí (watchdog)";
+  else if (r == ESP_RST_PANIC) lastRestartText = "pád programu";
+  else if (r == ESP_RST_BROWNOUT) lastRestartText = "slabé napájení (podpětí)";
+  autoRestart = lastRestartText.length() > 0;
+
+  if (autoRestart) {
+    uint32_t count = prefs.getUInt("autorst", 0) + 1;
+    prefs.putUInt("autorst", count);
+    Serial.printf("[Start] Automatický restart: %s (celkem %lu×).\n", lastRestartText.c_str(), (unsigned long)count);
+  } else {
+    lastRestartText = r == ESP_RST_POWERON ? "zapnutí napájení" : "nahrání firmwaru / ruční restart";
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -873,8 +911,7 @@ bool maintainWifi() {
 
   if (now - wifiLostSinceMs > WIFI_MAX_OUTAGE_MS) {
     Serial.println(F("[WiFi] Výpadek trvá přes 10 minut, restartuji ESP32."));
-    delay(500);
-    ESP.restart();
+    restartToRecover("wifi");
   }
 
   if (now - lastWifiRetryMs > WIFI_RETRY_INTERVAL_MS) {
@@ -1197,6 +1234,9 @@ void cmdStatus(const String &chatId) {
   if (pcIpKnown()) text += "\n💻 PC: " + pcIp.toString() + (cfg.pcIp.length() ? "" : " (nalezeno podle MAC)");
   text += "\n\n🔔 Oznámení: " + String(notifyEnabled ? "zapnutá" : "vypnutá");
   text += "\n⏱️ Spínač běží: " + formatUptime();
+  text += "\n🔁 Poslední restart: " + lastRestartText;
+  uint32_t autoCount = prefs.getUInt("autorst", 0);
+  if (autoCount) text += " (automatických celkem " + String(autoCount) + "×)";
   text += "\n📶 Wi-Fi signál: " + formatWifiSignal();
   text += "\nℹ️ Firmware " + String(FW_VERSION) + ", IP " + WiFi.localIP().toString();
   sendWithMenu(chatId, text);
@@ -1539,8 +1579,7 @@ void checkTelegramConnection() {
   Serial.printf("[Bot] Telegram neodpovídá (%u/%u).\n", failedTelegramChecks, TELEGRAM_MAX_FAILED_CHECKS);
   if (failedTelegramChecks >= TELEGRAM_MAX_FAILED_CHECKS) {
     Serial.println(F("[Bot] Telegram dlouho nedostupný, restartuji ESP32."));
-    delay(500);
-    ESP.restart();
+    restartToRecover("telegram");
   }
 }
 
@@ -1572,6 +1611,7 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
 
   prefs.begin("wol", false);
+  readRestartReason();
   notifyEnabled = prefs.getBool("notify", true);
   loadConfig();
 
@@ -1595,8 +1635,11 @@ void setup() {
   // Zjistíme, jestli PC běží (první měření se neoznamuje jako změna).
   monitorPc();
 
-  String pcText = pcState == PC_ON ? "zapnuté 🟢" : "vypnuté 🔴";
-  notifyAllowedUsers("✅ WoL spínač online\nPC je " + pcText + "\nWi-Fi signál: " + formatWifiSignal());
+  // Po automatickém restartu (zotavení) mlčíme – důvod ukáže 📊 Stav.
+  if (!autoRestart) {
+    String pcText = pcState == PC_ON ? "zapnuté 🟢" : "vypnuté 🔴";
+    notifyAllowedUsers("✅ WoL spínač online\nPC je " + pcText + "\nWi-Fi signál: " + formatWifiSignal());
+  }
   Serial.println(F("=== Připraveno, čekám na příkazy ==="));
   lastTelegramCheckMs = millis();
   nextUpdateCheckMs = millis() + UPDATE_FIRST_CHECK_MS;
