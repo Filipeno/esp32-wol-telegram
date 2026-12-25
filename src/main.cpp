@@ -66,7 +66,7 @@
 #define PC_HELPER_PORT 8766
 #endif
 
-static const char *FW_VERSION = "1.4.1";
+static const char *FW_VERSION = "1.4.2";
 
 // ---------------------------------------------------------------------
 //  Nastavení (běžně není třeba měnit)
