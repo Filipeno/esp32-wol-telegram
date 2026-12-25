@@ -682,7 +682,8 @@ void connectWifi() {
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.setSleep(false);  // stabilnější spojení a rychlejší odezva
 
-  if (bootButtonHeldAtStart()) {
+  bool bootHeld = bootButtonHeldAtStart();
+  if (bootHeld) {
     Serial.println(F("[WiFi] Tlačítko BOOT drženo – mažu uloženou Wi-Fi."));
     wm.resetSettings();
   }
@@ -701,7 +702,13 @@ void connectWifi() {
   wm.setTitle("WoL spínač");
 
   bool needPortal = !configComplete();
-  Serial.printf("[WiFi] Připojuji se (pokud to nepůjde, otevře se Wi-Fi \"%s\")...\n", PORTAL_SSID);
+  // Hotový spínač s uloženou Wi-Fi nastavovací síť sám neotevírá: po výpadku proudu router nabíhá déle
+  // než ESP32, spínač by pak 10 minut nefungoval a kdokoli poblíž by se dostal k nastavení
+  // (heslo je v návodu). Místo toho to zkouší pořád dokola. Nová Wi-Fi: BOOT při zapnutí.
+  bool retryOnly = !needPortal && !bootHeld && wm.getWiFiIsSaved();
+  wm.setEnableConfigPortal(!retryOnly);
+  if (retryOnly) Serial.println(F("[WiFi] Připojuji se k uložené Wi-Fi..."));
+  else Serial.printf("[WiFi] Připojuji se (pokud to nepůjde, otevře se Wi-Fi \"%s\")...\n", PORTAL_SSID);
   if (needPortal) Serial.println(F("[Nastavení] Chybí údaje – otevírám nastavovací Wi-Fi."));
   bool connected = needPortal ? wm.startConfigPortal(PORTAL_SSID, PORTAL_PASSWORD)
                               : wm.autoConnect(PORTAL_SSID, PORTAL_PASSWORD);
