@@ -400,9 +400,50 @@ bool discoverPcIp(IPAddress &found) {
   return false;
 }
 
+int helperAwake();  // je níž u pomocníka na PC
+
+// Podle čeho jde poznat, že je PC vzhůru: 'P' = už někdy odpovědělo na ping,
+// 'H' = na ping ne, ale odpověděl pomocník, 0 = zatím nic (nejspíš blokovaný ping).
+char awakeProof = 0;
+// Poslední isPcOnline() vrátilo true jen proto, že odpověděla síťovka (PC může spát).
+bool onlineByCardOnly = false;
+
+void loadAwakeProof() {
+  String saved = prefs.getString("awake", "");
+  awakeProof = saved.length() > 1 && saved.substring(1) == cfg.pcMac ? saved[0] : 0;
+}
+
+void rememberAwakeProof(char how) {
+  if (awakeProof == how) return;
+  awakeProof = how;
+  prefs.putString("awake", String(how) + cfg.pcMac);
+}
+
+// Na ARP odpovídá síťovka i za spící PC (ve Windows "Snižování zatížení ARP"),
+// takže to samo neznamená, že PC běží. Rozhodne ping (podruhé, jeden se mohl ztratit)
+// nebo pomocník. Pravidelná kontrola na pozadí se PC, které na ping odpovídá, na pomocníka
+// neptá: spojení po síti by u některých síťovek spící PC samo probudilo.
+bool cardAnswered(bool background) {
+  if (Ping.ping(pcIp, 1)) {
+    rememberAwakeProof('P');
+    return true;
+  }
+  if (background && awakeProof == 'P') return false;
+  int helper = helperAwake();
+  if (helper > 0) {
+    rememberAwakeProof('H');
+    return true;
+  }
+  if (awakeProof == 'P') return false;                 // vzhůru by odpovědělo na ping
+  if (awakeProof == 'H' && helper == 0) return false;  // vzhůru by odpověděl pomocník
+  onlineByCardOnly = true;                             // nejde poznat
+  return true;
+}
+
 // Odpovídá PC? Se zadanou IP stačí ping. Bez ní (nebo když se IP změnila)
-// se PC hledá podle MAC přes ARP; ARP funguje i když PC ping blokuje.
-bool isPcOnline() {
+// se PC hledá podle MAC přes ARP; jestli je i vzhůru, rozhodne ping nebo pomocník.
+bool isPcOnline(bool background = false) {
+  onlineByCardOnly = false;
   bool fixedIp = cfg.pcIp.length() > 0;
   uint8_t mac[6];
   IPAddress found;
@@ -414,7 +455,10 @@ bool isPcOnline() {
   if (pcIpKnown() && Ping.ping(pcIp, 1)) {
     if (fixedIp) return true;
     // Bez pevné IP ověř podle MAC, že odpovědělo opravdu PC (jeho IP mohl dostat někdo jiný).
-    if (pcMacBytes(mac) && arpFind(mac, found) && found == pcIp) return true;
+    if (pcMacBytes(mac) && arpFind(mac, found) && found == pcIp) {
+      rememberAwakeProof('P');
+      return true;
+    }
     pcIp = IPAddress();
     lastDiscoverMs = 0;
   }
@@ -425,7 +469,7 @@ bool isPcOnline() {
     arpClear();
     arpRequest(pcIp);
     delay(200);
-    if (arpFind(mac, found) && found == pcIp) return true;
+    if (arpFind(mac, found) && found == pcIp) return cardAnswered(background);
   }
 
   uint32_t now = millis();
@@ -437,7 +481,7 @@ bool isPcOnline() {
     Serial.printf("[PC] Nalezeno podle MAC: %s\n", found.toString().c_str());
     pcIp = found;
   }
-  return true;
+  return cardAnswered(background);
 }
 
 // ---------------------------------------------------------------------
@@ -1117,6 +1161,15 @@ HelperResult callPcHelper(const char *action, uint32_t timeoutMs = HELPER_RESPON
   return codeToResult(resp.code);
 }
 
+// Běží na PC pomocník? 1 = odpověděl (i odmítnutím, PC je vzhůru), 0 = mlčí,
+// -1 = nejde se zeptat (není nastavený nebo ESP32 ještě nemá čas z internetu).
+int helperAwake() {
+  if (!helperConfigured()) return -1;
+  HelperResult r = callPcHelper("status");
+  if (r == HELPER_NO_CLOCK) return -1;
+  return r == HELPER_UNREACHABLE ? 0 : 1;
+}
+
 // Lidsky čitelná chyba pomocníka.
 String helperErrorText(HelperResult r) {
   switch (r) {
@@ -1193,7 +1246,7 @@ void monitorPc() {
   uint32_t interval = pending != PENDING_NONE ? PC_FAST_PING_INTERVAL_MS : PC_MONITOR_INTERVAL_MS;
   if (lastPcPingMs != 0 && now - lastPcPingMs < interval) return;
   lastPcPingMs = now == 0 ? 1 : now;
-  bool online = isPcOnline();
+  bool online = isPcOnline(true);
   watchdogFeed();
   handlePingResult(online);
 }
@@ -1224,7 +1277,9 @@ void cmdStatus(const String &chatId) {
     pcFailedPings = 0;
     setPcState(PC_ON, chatId);
   }
-  String text = online ? "🟢 PC je zapnuté." : "🔴 PC je vypnuté (neodpovídá na ping).";
+  String text = !online ? "🔴 PC je vypnuté nebo spí (neodpovídá na ping)."
+                : onlineByCardOnly ? "🟡 Odpovídá jen síťovka PC: PC buď spí, nebo blokuje ping (návod, krok 4d)."
+                                   : "🟢 PC je zapnuté.";
 
   if (helperConfigured() && online) {
     HelperResult r = callPcHelper("status");
@@ -1260,7 +1315,9 @@ void cmdWake(const String &chatId) {
     bot.sendMessage(chatId, "⏳ Už čekám, až PC naběhne.", "");
     return;
   }
-  if (isPcOnline()) {
+  bool online = isPcOnline();
+  bool unsure = online && onlineByCardOnly;  // možná spí: probudit, paket navíc ničemu nevadí
+  if (online && !unsure) {
     pcFailedPings = 0;
     setPcState(PC_ON, chatId);
     sendWithMenu(chatId, "🟢 PC už je zapnuté, není co budit.");
@@ -1269,6 +1326,11 @@ void cmdWake(const String &chatId) {
 
   if (!sendWakePacket()) {
     bot.sendMessage(chatId, "⚠️ Magic packet se nepodařilo odeslat. Zkontroluj MAC adresu v nastavení (podrž BOOT při zapnutí).", "");
+    return;
+  }
+  if (unsure) {
+    sendWithMenu(chatId, "📨 Magic packet odeslán. PC neodpovídá na ping, jen jeho síťovka, takže nepoznám, "
+                         "jestli naběhlo. Povol na PC ping (návod, krok 4d).");
     return;
   }
   bot.sendMessage(chatId, "📨 Magic packet odeslán, čekám až 90 s, jestli PC naběhne…", "");
@@ -1617,6 +1679,7 @@ void setup() {
 
   connectWifi();  // otevře portál, když chybí Wi-Fi nebo nastavení; po návratu je cfg platné
   if (cfg.pcIp.length() > 0) pcIp.fromString(cfg.pcIp);
+  loadAwakeProof();
   allowedChats = parseChatIds(cfg.chatIds);
   bot.updateToken(cfg.botToken);
   bot.waitForResponse = 5000;   // pomalejší Wi-Fi: odpověď nemusí dorazit do 1,5 s
