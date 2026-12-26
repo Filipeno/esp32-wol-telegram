@@ -18,6 +18,7 @@ Pod zprávami od bota jsou **tlačítka** – stačí klikat, nic se nemusí ps�
 | 😴 Uspat · `/sleep` | Uspí PC (po potvrzení). *Potřebuje pomocníka na PC – [krok 5e](#5e-uspání-a-vypnutí-z-telegramu-nepovinné).* |
 | ⏻ Vypnout · `/shutdown` | Vypne PC (po potvrzení). *Taky potřebuje pomocníka na PC.* |
 | 🔔 Oznámení · `/notify` | Zapne/vypne zprávy „🟢 PC se zapnulo“ / „⚫ PC se vypnulo“ (výchozí: zapnuté). |
+| `/update` | Nahraje do spínače nejnovější firmware přes PC (po potvrzení). *Taky potřebuje pomocníka na PC.* |
 | `/help` | Seznam příkazů. |
 
 Po každém zapnutí (třeba po výpadku proudu) ti bot napíše **„✅ WoL spínač online“**.
@@ -215,13 +216,13 @@ New-NetFirewallRule -DisplayName "WoL spinac - ping" -Direction Inbound -Protoco
 
 ### 5d) Připojení ESP32 k Wi-Fi (z mobilu)
 
-1. ESP32 při prvním spuštění nezná tvou Wi-Fi, a tak vytvoří vlastní Wi-Fi síť **`WoL-Spinac`**. Modrá LED pomalu bliká.
+1. ESP32 při prvním spuštění nezná tvou Wi-Fi, a tak vytvoří vlastní Wi-Fi síť **`WoL-Spinac`**. Modrá LED trvale svítí.
 2. Na mobilu se připoj k Wi-Fi **WoL-Spinac**, heslo **`wolspinac`**.
 3. Měla by se sama otevřít stránka (pokud ne, otevři v prohlížeči `http://192.168.4.1`).
 4. Klikni **Configure WiFi**, vyber svou domácí Wi-Fi (2,4 GHz), zadej heslo a **Save**.
 5. ESP32 se připojí a LED zhasne. Mobil se vrátí na domácí Wi-Fi.
 
-> Nastavovací Wi-Fi je otevřená 3 minuty, pak se ESP32 restartuje a zkusí to znovu.
+> Nastavovací Wi-Fi je otevřená 10 minut, pak se ESP32 restartuje a zkusí to znovu.
 > **Změna Wi-Fi později** (nový router, jiné heslo): odpoj a znovu zapoj napájení ESP32 a během prvních 3 sekund (LED rychle bliká) zmáčkni tlačítko **BOOT**. Uložená Wi-Fi se smaže a znovu se objeví síť WoL-Spinac.
 
 Teď ESP32 odpoj od PC a zapoj ho do nabíječky na místě z kroku 1.
@@ -327,7 +328,7 @@ Apollo umí streamovat i **přihlašovací obrazovku Windows**, takže se po pro
 
 ### 🤖 Bot neodpovídá
 
-- Svítí/bliká LED na ESP32? **Pomalé blikání** = nemůže se připojit k Wi-Fi (je router zapnutý? změnilo se heslo? → viz „Změna Wi-Fi“ v kroku 5d).
+- Svítí/bliká LED na ESP32? **Pomalé blikání** = připojuje se k Wi-Fi. **Trvale svítí** = nepřipojil se a otevřel nastavovací Wi-Fi `WoL-Spinac` (je router zapnutý? změnilo se heslo? → viz „Změna Wi-Fi“ v kroku 5d).
 - Napsal bot po zapnutí „WoL spínač online“? Když ne, zkontroluj **token** v `secrets.h` a nahraj firmware znovu.
 - Píšeš ze správného účtu? Bot odpovídá jen chat ID ze `secrets.h`. Ostatní ignoruje (v sériovém monitoru uvidíš `Zpráva od nepovoleného chatu …` i s ID, které tam stačí doplnit).
 - Odpoj ESP32 z napájení a zase zapoj – za ~30 s by měl přijít „WoL spínač online“.
