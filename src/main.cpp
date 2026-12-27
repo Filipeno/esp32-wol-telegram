@@ -631,7 +631,7 @@ struct PortalFields {
       "<p><b>Údaje pro WoL spínač.</b> Pole s * jsou povinná. "
       "Token a chat ID viz návod (Telegram), MAC vypíše <code>windows-setup.ps1</code>. IP můžeš nechat prázdnou.</p>"};
   WiFiManagerParameter token{"wol_token", "* Token bota z @BotFather (prázdné = nechat dosavadní)", "", 90};
-  WiFiManagerParameter chats{"wol_chats", "* Chat ID (víc lidí odděl čárkou)", cfg.chatIds.c_str(), 80};
+  WiFiManagerParameter chats{"wol_chats", "* Chat ID (víc lidí odděl čárkou)", cfg.chatIds.c_str(), 300};
   WiFiManagerParameter mac{"wol_mac", "* MAC adresa PC (kabelová síťovka)", cfg.pcMac.c_str(), 20};
   WiFiManagerParameter ip{"wol_pcip", "IP adresa PC (nepovinné: když necháš prázdné, spínač PC najde podle MAC)",
                           cfg.pcIp.c_str(), 16};
@@ -885,7 +885,11 @@ void handleSerialCommand(String line) {
     Serial.println("@end");
   } else if (cmd == "set") {
     int sp = arg.indexOf(' ');
-    String error = sp > 0 ? stageSetting(arg.substring(0, sp), arg.substring(sp + 1)) : "použití: @set <položka> <hodnota>";
+    // Prázdná hodnota (koncovou mezeru ořízne trim) maže ip, hsec nebo ota.
+    bool clearable = arg == "ip" || arg == "hsec" || arg == "ota";
+    String error = sp > 0      ? stageSetting(arg.substring(0, sp), arg.substring(sp + 1))
+                   : clearable ? stageSetting(arg, "")
+                               : String("použití: @set <položka> <hodnota>");
     if (error.length() == 0) Serial.println("@ok");
     else Serial.printf("@err %s\n", error.c_str());
   } else if (cmd == "save") {
@@ -1160,7 +1164,11 @@ HelperResult callPcHelper(const char *action, uint32_t timeoutMs = HELPER_RESPON
   if (!pcIpKnown()) return HELPER_UNREACHABLE;  // IP se ještě nenašla
   WiFiClient client;
   HelperResponse resp;
-  helperOpen(client, action, String((long)time(nullptr)), timeoutMs, resp);
+  // Pomocník odmítne stejný podpis podruhé: v jedné vteřině jen jeden dotaz.
+  static time_t lastSigned = 0;
+  while (time(nullptr) == lastSigned) delay(50);
+  lastSigned = time(nullptr);
+  helperOpen(client, action, String((long)lastSigned), timeoutMs, resp);
   client.stop();
   watchdogFeed();
   Serial.printf("[Pomocník] %s -> %d\n", action, resp.code);
